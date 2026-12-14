@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101828">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>Recall – spaced repetition</title>
+<style>
+:root{--bg:#101828;--panel:#1b2640;--ink:#f2f4f8;--mute:#9aa6bf;--acc:#ffd23f;--ok:#5eead4;--bad:#fb7185}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--bg);color:var(--ink);font:16px/1.4 ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app{height:100dvh;display:flex;flex-direction:column;max-width:520px;margin:auto;padding-top:env(safe-area-inset-top)}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px}
+header b{font-size:20px}
+#st{color:var(--acc);font-size:14px;font-weight:700;flex:1;text-align:center}
+button{font:inherit;color:inherit;border:0;cursor:pointer;border-radius:12px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ghost{background:var(--panel);padding:8px 12px;font-size:14px}
+main{flex:1;min-height:0;position:relative}
+.feed{height:100%;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain}
+.slide{height:100%;scroll-snap-align:start;scroll-snap-stop:always;position:relative;display:flex;align-items:center;justify-content:center;background:#0a1020}
+.slide img{max-width:100%;max-height:100%;object-fit:contain}
+.cap{position:absolute;left:0;right:0;bottom:0;padding:56px 16px 16px;background:linear-gradient(transparent,rgba(8,12,24,.94))}
+.cap h2{font-size:20px;margin-bottom:2px}
+.cap p{color:var(--mute);font-size:14px;margin-bottom:10px}
+.cap p.due{color:var(--acc)}
+.big{width:100%;padding:14px;background:var(--acc);color:#1a1500;font-weight:700;font-size:16px}
+.wide{width:100%;padding:12px;margin-bottom:8px}
+.pane{height:100%;overflow-y:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px}
+.pane h2{font-size:22px}
+.pane p{color:var(--mute)}
+input[type=text]{width:100%;padding:14px;border-radius:12px;border:1px solid #2c3a5c;background:var(--panel);color:var(--ink);font:inherit}
+label.pick{display:block;padding:28px;text-align:center;border:2px dashed #3a4a72;border-radius:16px;color:var(--mute);cursor:pointer;overflow-wrap:anywhere}
+#prev{max-width:100%;max-height:34vh;border-radius:12px;align-self:center}
+.row{display:flex;gap:10px}.row button{flex:1;padding:14px;font-weight:700}
+.row .ghost{font-weight:400;padding:12px}
+.ok{background:var(--ok);color:#052e2b}.bad{background:var(--bad);color:#3b0613}
+.qtitle{font-size:26px;font-weight:700;line-height:1.25;margin:auto 0 8px}
+.qimg{max-width:100%;max-height:40vh;object-fit:contain;border-radius:12px;align-self:center}
+nav{display:flex;border-top:1px solid #22304f;padding-bottom:env(safe-area-inset-bottom);background:var(--bg)}
+nav button{flex:1;padding:14px 4px;background:none;color:var(--mute);border-radius:0;font-size:14px}
+nav button.on{color:var(--acc);font-weight:700}
+.badge{background:var(--acc);color:#1a1500;border-radius:99px;font-size:11px;padding:1px 6px;margin-left:4px}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:#101828;padding:10px 16px;border-radius:99px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%;text-align:center;z-index:30}
+#toast.show{opacity:1}
+.empty{margin:auto;text-align:center;padding:24px;color:var(--mute)}
+.empty b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+.reader{position:fixed;inset:0;background:#0a1020;z-index:20;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+.rbar{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px}
+.rbody{flex:1;overflow:auto;padding-bottom:env(safe-area-inset-bottom)}
+.rin{margin:auto;width:fit-content}
+.pg{margin-bottom:8px;background:#fff}.pg canvas{display:block}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
+</style>
+<script src="pdf.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <header><b>Recall</b><span id="st"></span><button class="ghost" id="bell">Reminders</button></header>
+  <main id="main"></main>
+  <nav id="nav">
+    <button data-t="today">Today<span class="badge" id="bd" hidden></span></button>
+    <button data-t="all">All</button>
+    <button data-t="quiz">Quiz me</button>
+    <button data-t="add">Add</button>
+  </nav>
+</div>
+<div id="toast" role="status"></div>
+<script>
+const DAYS=[1,3,7,15,30], DAY=864e5;
+let db, cards=[], tab='today', q=null;
+const $=s=>document.querySelector(s), main=$('#main');
+if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
+
+/* ---------- storage (IndexedDB; the app never deletes a card) ---------- */
+const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open('recall',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('cards',{keyPath:'id'});
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const tx=(mode,f)=>new Promise((res,rej)=>{const t=db.transaction('cards',mode),rq=f(t.objectStore('cards'));
+  t.oncomplete=()=>res(rq&&rq.result);t.onerror=()=>rej(t.error)});
+const load=async()=>{cards=await tx('readonly',s=>s.getAll())};
+const save=c=>tx('readwrite',s=>s.put(c));
+
+/* ---------- schedule ---------- */
+const due=c=>c.stage>=5?Infinity:c.base+DAYS[c.stage]*DAY;
+const isDue=c=>due(c)<=Date.now();
+const dueList=()=>cards.filter(isDue).sort((a,b)=>due(a)-due(b));
+const fmt=t=>new Date(t).toLocaleDateString(undefined,{day:'numeric',month:'short'});
+const pic=c=>URL.createObjectURL(c.type==='pdf'?c.thumb:c.img);
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('show'),2600)}
+function status(c){
+  if(c.stage>=5)return['Mastered – all 5 reviews done',''];
+  if(isDue(c))return[`Review ${c.stage+1} of 5 – due now`,'due'];
+  return[`Review ${c.stage+1} of 5 – ${fmt(due(c))}`,''];
+}
+
+/* ---------- streak: any review or quiz answer counts for the day ---------- */
+const dkey=t=>{const d=new Date(t);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()};
+const getS=()=>JSON.parse(localStorage.streak||'{"n":0,"best":0,"last":""}');
+function tick(){
+  const s=getS(),t=dkey(Date.now());if(s.last===t)return;
+  s.n=s.last===dkey(Date.now()-DAY)?s.n+1:1;s.best=Math.max(s.best,s.n);s.last=t;
+  localStorage.streak=JSON.stringify(s);head();
+}
+function head(){
+  const s=getS(),live=s.last===dkey(Date.now())||s.last===dkey(Date.now()-DAY),n=live?s.n:0;
+  $('#st').textContent=n?`${n}-day streak${s.last===dkey(Date.now())?'':' – practise today'}`:'Start a streak today';
+  $('#st').title='Best: '+s.best+' days';
+}
+function badge(){const n=dueList().length,b=$('#bd');b.hidden=!n;b.textContent=n}
+
+/* ---------- views ---------- */
+function slide(c){
+  const d=document.createElement('section');d.className='slide';
+  const img=new Image();img.alt=c.title;img.src=pic(c);
+  const cap=document.createElement('div');cap.className='cap';
+  const h=document.createElement('h2');h.textContent=c.title;
+  const [txt,cls]=status(c);const p=document.createElement('p');p.textContent=txt;if(cls)p.className=cls;
+  cap.append(h,p);
+  if(c.type==='pdf'){
+    const r=document.createElement('button');r.className='ghost wide';
+    r.textContent=`Read PDF (${c.pages||'?'} pages)`;r.onclick=()=>readPDF(c);cap.append(r);
+  }
+  if(isDue(c)&&c.stage<5){
+    const b=document.createElement('button');b.className='big';
+    b.textContent=c.stage<4?`I reviewed it – next on ${fmt(c.base+DAYS[c.stage+1]*DAY)}`:'I reviewed it – finish';
+    b.onclick=async()=>{c.stage++;await save(c);tick();toast(c.stage>=5?'Mastered. Kept in All.':'Next review: '+fmt(due(c)));keepScroll(render)};
+    cap.append(b);
+  }
+  d.append(img,cap);return d;
+}
+function keepScroll(fn){const f=main.firstChild,y=f?f.scrollTop:0;fn();if(main.firstChild)main.firstChild.scrollTop=y}
+function feed(list,emptyMsg){
+  const f=document.createElement('div');f.className='feed';
+  if(!list.length){f.innerHTML=emptyMsg;return f}
+  list.forEach(c=>f.append(slide(c)));return f;
+}
+function nextUp(){
+  const n=cards.filter(c=>c.stage<5).sort((a,b)=>due(a)-due(b))[0];
+  return n?`Next review: ${fmt(due(n))}.`:'Add a card to begin.';
+}
+function render(){
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
+  badge();head();main.innerHTML='';
+  if(tab==='today')main.append(feed(dueList(),`<div class="empty"><b>All caught up</b>${nextUp()}</div>`));
+  else if(tab==='all')main.append(feed([...cards].sort((a,b)=>b.created-a.created),`<div class="empty"><b>No cards yet</b>Open Add and upload an image or a PDF.</div>`));
+  else if(tab==='quiz')renderQuiz();
+  else renderAdd();
+}
+
+/* ---------- PDF ---------- */
+async function pdfThumb(file){
+  if(!window.pdfjsLib)throw 0;
+  const d=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise,pg=await d.getPage(1);
+  const vp=pg.getViewport({scale:900/pg.getViewport({scale:1}).width}),cv=document.createElement('canvas');
+  cv.width=vp.width;cv.height=vp.height;
+  await pg.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
+  return{thumb:await new Promise(r=>cv.toBlob(r,'image/jpeg',.85)),pages:d.numPages};
+}
+async function readPDF(c){
+  const o=document.createElement('div');o.className='reader';
+  o.innerHTML=`<div class="rbar"><button class="ghost" id="rx">Close</button><span id="rp"></span><span><button class="ghost" id="zo" aria-label="Zoom out">−</button> <button class="ghost" id="zi" aria-label="Zoom in">+</button></span></div><div class="rbody"><div class="rin"></div></div>`;
+  document.body.append(o);
+  const body=o.querySelector('.rbody'),inn=o.querySelector('.rin');
+  const d=await pdfjsLib.getDocument({data:await c.img.arrayBuffer()}).promise;
+  const first=await d.getPage(1),fv=first.getViewport({scale:1});
+  let z=1;const base=()=>Math.min(body.clientWidth,900),W=()=>base()*z,hs=[];
+  const io=new IntersectionObserver(es=>es.forEach(e=>e.isIntersecting&&paint(e.target)),{root:body,rootMargin:'800px'});
+  async function paint(h){
+    if(h.dataset.z==z)return;h.dataset.z=z;
+    const p=await d.getPage(+h.dataset.n),v=p.getViewport({scale:1}),s=W()/v.width,r=devicePixelRatio||1;
+    const vp=p.getViewport({scale:s*r}),cv=document.createElement('canvas');
+    cv.width=vp.width;cv.height=vp.height;cv.style.width=W()+'px';
+    await p.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;h.replaceChildren(cv);
+  }
+  function layout(){hs.forEach(h=>{h.dataset.z='';h.replaceChildren();h.style.width=W()+'px';h.style.height=(fv.height*W()/fv.width)+'px';io.unobserve(h);io.observe(h)})}
+  for(let n=1;n<=d.numPages;n++){const h=document.createElement('div');h.className='pg';h.dataset.n=n;hs.push(h);inn.append(h)}
+  layout();
+  const pgNo=()=>{const i=Math.min(d.numPages,Math.floor((body.scrollTop+body.clientHeight/3)/(hs[0].offsetHeight+8))+1);$('#rp').textContent=i+' / '+d.numPages};
+  body.onscroll=pgNo;pgNo();
+  $('#zi').onclick=()=>{z=Math.min(4,z+.25);layout()};
+  $('#zo').onclick=()=>{z=Math.max(.5,z-.25);layout()};
+  $('#rx').onclick=()=>{io.disconnect();o.remove();d.destroy()};
+}
+
+/* ---------- add / backup / calendar ---------- */
+function renderAdd(){
+  const p=document.createElement('div');p.className='pane';
+  p.innerHTML=`<h2>Add a card</h2>
+  <p>Upload an image or a PDF. Write the title as a question, for example "Ohm's law – what is the formula?". Quiz mode shows only the title first.</p>
+  <label class="pick" for="file">Tap to choose an image or PDF</label>
+  <input id="file" type="file" accept="image/*,application/pdf" hidden>
+  <img id="prev" alt="" hidden>
+  <input type="text" id="title" placeholder="Title or question" maxlength="120">
+  <button class="big" id="saveBtn">Save card</button>
+  <h2 style="margin-top:12px">Reminders and backup</h2>
+  <p>The calendar file puts every future review into your phone calendar, so you get alarms even when this app is closed. Data stays on this device, so download a backup now and then.</p>
+  <button class="ghost wide" id="cal">Download calendar reminders (.ics)</button>
+  <div class="row"><button class="ghost" id="exp">Download backup</button><button class="ghost" id="imp">Restore backup</button></div>
+  <input id="impf" type="file" accept="application/json" hidden>`;
+  main.append(p);
+  let f=null;
+  $('#file').onchange=async e=>{
+    const file=e.target.files[0];if(!file)return;
+    try{
+      if(file.type==='application/pdf'){const r=await pdfThumb(file);f={type:'pdf',img:file,thumb:r.thumb,pages:r.pages}}
+      else f={type:'img',img:await shrink(file)};
+      const pv=$('#prev');pv.src=URL.createObjectURL(f.thumb||f.img);pv.hidden=false;$('.pick').textContent=file.name;
+    }catch{f=null;toast('Could not read that file')}
+  };
+  $('#saveBtn').onclick=async()=>{
+    const title=$('#title').value.trim();
+    if(!f)return toast('Choose a file first');
+    if(!title)return toast('Add a title first');
+    const now=Date.now();
+    await save({id:now+'-'+Math.random().toString(36).slice(2,7),title,...f,created:now,base:now,stage:0});
+    await load();toast('Saved. First review: '+fmt(now+DAY));tab='all';render();
+  };
+  $('#cal').onclick=exportICS;$('#exp').onclick=exportAll;
+  $('#imp').onclick=()=>$('#impf').click();$('#impf').onchange=importAll;
+}
+async function shrink(file){
+  const bmp=await createImageBitmap(file),s=Math.min(1,1600/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(r,'image/jpeg',.85));
+}
+const b64=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
+function dl(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+async function exportAll(){
+  const out=[];for(const c of cards)out.push({...c,img:await b64(c.img),thumb:c.thumb?await b64(c.thumb):undefined});
+  dl(new Blob([JSON.stringify({v:2,cards:out,streak:getS()})],{type:'application/json'}),'recall-backup-'+dkey(Date.now())+'.json');
+}
+async function importAll(e){
+  try{
+    const j=JSON.parse(await e.target.files[0].text()),arr=Array.isArray(j)?j:j.cards;
+    for(const c of arr){c.img=await(await fetch(c.img)).blob();if(c.thumb)c.thumb=await(await fetch(c.thumb)).blob();c.type=c.type||'img';await save(c)}
+    if(j.streak&&j.streak.best>getS().best)localStorage.streak=JSON.stringify({...getS(),best:j.streak.best});
+    await load();toast('Restored '+arr.length+' cards');tab='all';render();
+  }catch{toast('That file is not a Recall backup')}
+}
+function exportICS(){
+  const z=n=>String(n).padStart(2,'0'),st=t=>{const d=new Date(t);return d.getUTCFullYear()+z(d.getUTCMonth()+1)+z(d.getUTCDate())+'T'+z(d.getUTCHours())+z(d.getUTCMinutes())+'00Z'};
+  const esc=s=>s.replace(/[\\,;]/g,'\\$&').replace(/\n/g,' ');
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Recall//EN'];let n=0;
+  cards.filter(c=>c.stage<5).forEach(c=>{for(let k=c.stage;k<5;k++){
+    const d=new Date(c.base+DAYS[k]*DAY);d.setHours(9,0,0,0);if(d<Date.now())continue;n++;
+    L.push('BEGIN:VEVENT',`UID:${c.id}-${k}@recall`,'DTSTAMP:'+st(Date.now()),'DTSTART:'+st(d),'DTEND:'+st(+d+9e5),
+      'SUMMARY:'+esc('Review: '+c.title),'BEGIN:VALARM','TRIGGER:PT0M','ACTION:DISPLAY','DESCRIPTION:Review in Recall','END:VALARM','END:VEVENT');
+  }});
+  if(!n)return toast('No future reviews to add yet');
+  L.push('END:VCALENDAR');dl(new Blob([L.join('\r\n')],{type:'text/calendar'}),'recall-reminders.ics');
+  toast(n+' reminders at 9:00 – open the file to import');
+}
+
+/* ---------- quiz (no daily limit) ---------- */
+function renderQuiz(){
+  const p=document.createElement('div');p.className='pane';main.append(p);
+  if(!cards.length){p.innerHTML=`<div class="empty"><b>No cards yet</b>Add a card to start quizzing.</div>`;return}
+  if(!q){
+    const n=dueList().length;
+    p.innerHTML=`<h2>Quiz me</h2><p>No daily limit. Choose what to practise.</p><button class="big" id="qd">Due cards (${n})</button><button class="ghost" id="qa" style="padding:14px">Everything (${cards.length})</button>`;
+    const go=l=>{q={list:l.sort(()=>Math.random()-.5),i:0,score:0,shown:false};render()};
+    $('#qd').onclick=()=>n?go(dueList()):toast('Nothing is due right now');
+    $('#qa').onclick=()=>go([...cards]);return;
+  }
+  if(q.i>=q.list.length){
+    p.innerHTML=`<div class="empty"><b>${q.score} of ${q.list.length} recalled</b>Missed cards restart at day 1.<br><br><button class="big" id="again">Back to quiz menu</button></div>`;
+    $('#again').onclick=()=>{q=null;render()};return;
+  }
+  const c=q.list[q.i];
+  p.innerHTML=`<p>Question ${q.i+1} of ${q.list.length}</p><div class="qtitle"></div>`;
+  p.querySelector('.qtitle').textContent=c.title;
+  if(!q.shown){
+    const b=document.createElement('button');b.className='big';b.textContent='Show answer';
+    b.onclick=()=>{q.shown=true;render()};p.append(b);
+  }else{
+    const im=new Image();im.className='qimg';im.alt=c.title;im.src=pic(c);p.append(im);
+    if(c.type==='pdf'){const r=document.createElement('button');r.className='ghost wide';r.textContent='Open PDF';r.onclick=()=>readPDF(c);p.append(r)}
+    const r=document.createElement('div');r.className='row';
+    r.innerHTML=`<button class="ok">I knew it</button><button class="bad">I missed it</button>`;
+    r.children[0].onclick=()=>{tick();q.score++;q.i++;q.shown=false;render()};
+    r.children[1].onclick=async()=>{tick();c.base=Date.now();c.stage=0;await save(c);q.i++;q.shown=false;render()};
+    p.append(r);
+  }
+}
+
+/* ---------- reminders while the app is open or installed ---------- */
+function bellState(){$('#bell').hidden=!('Notification' in window)||Notification.permission!=='default'}
+$('#bell').onclick=async()=>{await Notification.requestPermission();bellState();remind(true)};
+async function remind(force){
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  const n=dueList().length,last=+localStorage.lastRemind||0;
+  if(n&&(force||Date.now()-last>6*36e5)){
+    localStorage.lastRemind=Date.now();
+    const body=`${n} card${n>1?'s':''} to review today`;
+    try{const r=await navigator.serviceWorker.ready;await r.showNotification('Recall',{body,icon:'icon-192.png'})}
+    catch{try{new Notification('Recall',{body})}catch{}}
+  }
+}
+
+/* ---------- start ---------- */
+$('#nav').onclick=e=>{const t=e.target.closest('button');if(!t)return;tab=t.dataset.t;if(tab!=='quiz')q=null;render()};
+document.addEventListener('visibilitychange',async()=>{if(!document.hidden){await load();badge();head();if(tab==='today'&&!main.querySelector('.slide'))render();remind()}});
+setInterval(async()=>{await load();badge();remind()},30*6e4);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+(async()=>{
+  db=await openDB();await load();bellState();
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+  tab=dueList().length?'today':(cards.length?'all':'add');render();remind();
+})();
+</script>
+</body>
+</html>
